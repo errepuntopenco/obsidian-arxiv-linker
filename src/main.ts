@@ -111,7 +111,7 @@ export default class ArxivLinkerPlugin extends Plugin {
 			`link: ${url}`,
 			"bibdesk:",
 			"tags:",
-			"  - ",
+			"-",
 			"read: false",
 			"---",
 			"",
