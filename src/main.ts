@@ -55,9 +55,12 @@ function parseArxivUrl(url: string): string | null {
 }
 
 async function fetchArxivMetadata(arxivId: string): Promise<ArxivMetadata | null> {
-	const apiUrl = `https://export.arxiv.org/api/query?id_list=${arxivId}`;
+	const apiUrl = `http://export.arxiv.org/api/query?id_list=${arxivId}`;
 	try {
-		const response = await requestUrl({ url: apiUrl });
+		const response = await requestUrl({
+			url: apiUrl,
+			headers: { "User-Agent": "ObsidianArxivLinker/1.0" },
+		});
 		const parser = new DOMParser();
 		const xmlDoc = parser.parseFromString(response.text, "application/xml");
 		const entry = xmlDoc.querySelector("entry");
