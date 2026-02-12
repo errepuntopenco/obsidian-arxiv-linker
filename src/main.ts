@@ -1,9 +1,15 @@
-import { Editor, MarkdownView, Notice, Plugin, TFile } from "obsidian";
+import { Editor, MarkdownView, Notice, Plugin, TFile, requestUrl } from "obsidian";
 
 interface ParsedLink {
 	title: string;
 	url: string;
 	authors: string;
+}
+
+interface ArxivMetadata {
+	title: string;
+	authors: string;
+	absUrl: string;
 }
 
 function sanitizeFilename(name: string): string {
@@ -38,11 +44,89 @@ function parseSelection(text: string): ParsedLink | null {
 	return { title, url, authors };
 }
 
+function parseArxivUrl(url: string): string | null {
+	const absPattern = /^https?:\/\/(www\.)?arxiv\.org\/abs\/([a-zA-Z0-9.]+)/;
+	const pdfPattern = /^https?:\/\/(www\.)?arxiv\.org\/pdf\/([a-zA-Z0-9.]+)/;
+	const absMatch = url.match(absPattern);
+	if (absMatch) return absMatch[2];
+	const pdfMatch = url.match(pdfPattern);
+	if (pdfMatch) return pdfMatch[2];
+	return null;
+}
+
+async function fetchArxivMetadata(arxivId: string): Promise<ArxivMetadata | null> {
+	const apiUrl = `https://export.arxiv.org/api/query?id_list=${arxivId}`;
+	try {
+		const response = await requestUrl({ url: apiUrl });
+		const parser = new DOMParser();
+		const xmlDoc = parser.parseFromString(response.text, "application/xml");
+		const entry = xmlDoc.querySelector("entry");
+		if (!entry) return null;
+
+		const title = (entry.querySelector("title")?.textContent ?? "")
+			.replace(/\n/g, " ")
+			.replace(/\s+/g, " ")
+			.trim();
+		const authors = Array.from(entry.querySelectorAll("author > name"))
+			.map((el) => el.textContent ?? "")
+			.join(", ");
+		const absUrl = `https://arxiv.org/abs/${arxivId}`;
+
+		if (!title) return null;
+		return { title, authors, absUrl };
+	} catch (e) {
+		console.error("arXiv API fetch error:", e);
+		return null;
+	}
+}
+
 export default class ArxivLinkerPlugin extends Plugin {
+	private async createAndOpenNote(
+		editor: Editor,
+		title: string,
+		url: string,
+		authors: string,
+	) {
+		const safeTitle = sanitizeFilename(title);
+		const filePath = `pages/${safeTitle}.md`;
+
+		// Replace selection with wiki-link
+		editor.replaceSelection(`[[${safeTitle}]]`);
+
+		// Check if note already exists
+		const existing = this.app.vault.getAbstractFileByPath(filePath);
+		if (existing instanceof TFile) {
+			const leaf = this.app.workspace.getLeaf(false);
+			await leaf.openFile(existing);
+			return;
+		}
+
+		// Create frontmatter content
+		const content = [
+			"---",
+			`authors: ${authors}`,
+			`link: ${url}`,
+			"bibdesk:",
+			"tags:",
+			"  - ",
+			"read: false",
+			"---",
+			"",
+		].join("\n");
+
+		try {
+			const newFile = await this.app.vault.create(filePath, content);
+			const leaf = this.app.workspace.getLeaf(false);
+			await leaf.openFile(newFile);
+		} catch (e) {
+			new Notice(`Failed to create note: ${e}`);
+		}
+	}
+
 	async onload() {
 		this.addCommand({
-			id: "convert-link-to-note",
-			name: "Convert paper link to note",
+			id: "convert-paper-to-note",
+			name: "Convert paper to note",
 			editorCallback: async (editor: Editor, view: MarkdownView) => {
 				const selection = editor.getSelection();
 				if (!selection) {
@@ -52,46 +136,52 @@ export default class ArxivLinkerPlugin extends Plugin {
 
 				const parsed = parseSelection(selection);
 				if (!parsed) {
-					new Notice("Could not parse selection. Expected format: [Title](URL)");
+					new Notice(
+						"Could not parse selection. Expected format: [Title](URL)",
+					);
 					return;
 				}
 
-				const { title, url, authors } = parsed;
-				const safeTitle = sanitizeFilename(title);
-				const filePath = `pages/${safeTitle}.md`;
+				await this.createAndOpenNote(
+					editor,
+					parsed.title,
+					parsed.url,
+					parsed.authors,
+				);
+			},
+		});
 
-				// Replace selection with wiki-link
-				editor.replaceSelection(`[[${safeTitle}]]`);
-
-				// Check if note already exists
-				const existing = this.app.vault.getAbstractFileByPath(filePath);
-				if (existing instanceof TFile) {
-					// Navigate to existing note
-					const leaf = this.app.workspace.getLeaf(false);
-					await leaf.openFile(existing);
+		this.addCommand({
+			id: "convert-url-to-note",
+			name: "Convert URL to note",
+			editorCallback: async (editor: Editor, view: MarkdownView) => {
+				const selection = editor.getSelection().trim();
+				if (!selection) {
+					new Notice("No text selected");
 					return;
 				}
 
-				// Create frontmatter content
-				const content = [
-					"---",
-					`authors: ${authors}`,
-					`link: ${url}`,
-					"bibdesk:",
-					"tags:",
-					"  - ",
-					"read: false",
-					"---",
-					"",
-				].join("\n");
-
-				try {
-					const newFile = await this.app.vault.create(filePath, content);
-					const leaf = this.app.workspace.getLeaf(false);
-					await leaf.openFile(newFile);
-				} catch (e) {
-					new Notice(`Failed to create note: ${e}`);
+				const arxivId = parseArxivUrl(selection);
+				if (!arxivId) {
+					new Notice(
+						"Not a valid arXiv URL. Expected: https://arxiv.org/abs/... or https://arxiv.org/pdf/...",
+					);
+					return;
 				}
+
+				new Notice("Fetching arXiv metadata...");
+				const metadata = await fetchArxivMetadata(arxivId);
+				if (!metadata) {
+					new Notice("Failed to fetch metadata from arXiv.");
+					return;
+				}
+
+				await this.createAndOpenNote(
+					editor,
+					metadata.title,
+					metadata.absUrl,
+					metadata.authors,
+				);
 			},
 		});
 	}
